@@ -36,6 +36,7 @@ class OnsetDetector:
         lookahead_frames: int = 1,
         novelty_type: NoveltyType = NoveltyType.FLUX,
         novelty_param: af.NoveltyParam | None = None,
+        min_rms: float = 0.01
     ):
         # audioFlux BFT requires a power-of-2 frame length (2 ** radix2_exp)
         # and a hop that leaves no gaps between frames.
@@ -54,7 +55,7 @@ class OnsetDetector:
         self.eval_idx = window_frames - 1 - lookahead_frames
         self.novelty_type = novelty_type
         self.novelty_param = novelty_param or af.NoveltyParam(1, 2, 0, 1, 0, 0, 0, 1)
-
+        self.min_rms = float(min_rms)
         self._sample_rate: int | None = None
         self._bft: af.BFT | None = None
         self._onset: af.Onset | None = None
@@ -126,6 +127,17 @@ class OnsetDetector:
         spec_arr = self._bft.bft(np.ascontiguousarray(self._pending, dtype=np.float32))
         spec_db = af.utils.power_to_db(np.abs(spec_arr)).astype(np.float32)
         n_frames = spec_db.shape[1]
+        frame_rms = np.array(
+            [
+                np.sqrt(
+                    np.mean(
+                        self._pending[idx * self.hop_length: idx * self.hop_length + self.frame_length] ** 2
+                    )
+                )
+                for idx in range(n_frames)
+            ],
+            dtype=np.float32,
+        )
 
         env_values = np.empty(n_frames, dtype=np.float32)
         onset_flags = np.empty(n_frames, dtype=bool)
@@ -150,6 +162,9 @@ class OnsetDetector:
 
         # 5. Advance to the next frame start, keeping overlap and any new tail.
         # copy() keeps just those samples without holding the full old buffer.
+        quiet_mask = frame_rms < self.min_rms
+        env_values = np.where(quiet_mask, 0.0, env_values).astype(np.float32)
+        onset_flags = np.where(quiet_mask, False, onset_flags)
         consumed = n_frames * self.hop_length
         self._pending = self._pending[consumed:].copy()
         return env_values, onset_flags

@@ -19,6 +19,7 @@ from .feature.rms import RMSExtractor
 from .feature.mel_spectrogram import MelExtractor
 from .feature.chroma_cqt import ChromaExtractor
 from .feature.Onset import OnsetDetector
+from .feature.spectral_flatness import SpectralFlatnessExtractor
 
 _printing_enabled = True
 
@@ -137,6 +138,7 @@ def main() -> int:
             mel_extractor = None
             chroma_extractor = None
             onset_detector = None
+            flatness_extractor = None
             onsets_in_window = 0
             next_frame_start = 0
             next_report_seconds = 0.0
@@ -155,6 +157,11 @@ def main() -> int:
                         args.frame_length,
                         args.hop_length,
                         block.sample_rate
+                    )
+                    flatness_extractor = SpectralFlatnessExtractor(
+                        frame_length=args.frame_length,
+                        hop_length=args.hop_length,
+                        sample_rate=block.sample_rate,
                     )
                 # File playback only: write the same mono samples that RMS analyzes.
                 # Blocking output writes supply the clock, so FileInput does not sleep.
@@ -178,6 +185,7 @@ def main() -> int:
                     mel_extractor.reset()
                     chroma_extractor.reset()
                     onset_detector.reset()
+                    flatness_extractor.reset()
                     next_frame_start = block.start_sample
                     if rms_plot is not None:
                         rms_plot.update([block.time_seconds], [float("nan")], block.time_seconds)
@@ -191,6 +199,7 @@ def main() -> int:
                 chroma_values = chroma_extractor.process(block.samples)
                 # extract onset strength and flags
                 onset_strength, onset_flags = onset_detector.process(block.samples, block.sample_rate)
+                flatness_values = flatness_extractor.process(block.samples, block.sample_rate)
                 onsets_in_window += int(onset_flags.sum())
                 # Send frame-end times and results to the plotting
                 if rms_plot is not None:
@@ -219,6 +228,8 @@ def main() -> int:
                         )
                         onsets_in_window = 0
                     next_report_seconds = block.end_seconds + 0.5
+                    if flatness_values.size:
+                        terminal_print(f"Flatness={flatness_values[-1]:.5f}", flush=True)
 
                 # Stop at a block boundary when the requested duration is reached.
                 if args.duration is not None and block.end_seconds >= args.duration:
