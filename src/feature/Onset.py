@@ -20,6 +20,7 @@ audioFlux reference: https://audioflux.top/feature/temporal.html
 import audioflux as af
 import numpy as np
 from audioflux.type import WindowType
+from audioflux.type import NoveltyType, SpectralDataType, SpectralFilterBankScaleType
 
 
 class OnsetDetector:
@@ -72,8 +73,7 @@ class OnsetDetector:
             radix2_exp=self.radix2_exp,
             slide_length=self.hop_length,
             scale_type=SpectralFilterBankScaleType.MEL,
-            data_type=SpectralDataType.POWER,
-            is_padding=False,
+            data_type=SpectralDataType.POWER
         )
         self._onset = af.Onset(
             time_length=self.window_frames,
