@@ -5,7 +5,10 @@ Current features implemented:
 RMS
 Mel Spectrogram
 Chroma CQT
-20Nov2026
+Spectral Centroid
+Onsets
+Spectral Flatness
+01Dec2026
 """
 
 import argparse
@@ -66,7 +69,7 @@ def main() -> int:
     parser.add_argument("--output-device", type=device_id, help="File playback output device ID or name (default: system output)")
     parser.add_argument("--no-playback", action="store_true", help="Analyze a file silently instead of playing it")
     parser.add_argument("--plot", action=argparse.BooleanOptionalAction, default=False,
-                        help="Show a PyQtGraph RMS window (default: off; --no-plot disables it)")
+                        help="Show a live PyQtGraph window of all features (default: off; --no-plot disables it)")
 
     # Input settings control how audio arrives; frame and hop sizes control analysis.
     parser.add_argument("--sample-rate", type=positive_int, help="Microphone rate in Hz (default: device native rate)")
@@ -122,12 +125,17 @@ def main() -> int:
         # Close the audio streams and plot automatically on exit or error.
         with ExitStack() as resources:
             # Open the optional plot before audio starts.
-            rms_plot = None
+            feature_plot = None
             if args.plot:
-                from .rms_plot import RMSPlot
+                from .feature_plot import FeaturePlot
 
-                rms_plot = RMSPlot(show_centroid=True)
-                resources.callback(rms_plot.close)
+                #show mel in db
+                #label chroma rows with pitch classes
+                feature_plot = FeaturePlot(options={
+                    "Mel spectrogram": {"db": True},
+                    "Chroma": {"labels": ChromaExtractor.PITCH_CLASSES},
+                })
+                resources.callback(feature_plot.close)
 
             label = str(source.path) if isinstance(source, FileInput) else "microphone"
             terminal_print(f"Input: {label}. Press Ctrl+C to stop.", flush=True)
@@ -143,7 +151,6 @@ def main() -> int:
             onset_detector = None
             flatness_extractor = None
             onsets_in_window = 0
-            next_frame_start = 0
             next_report_seconds = 0.0
             playback = None
 
@@ -196,13 +203,9 @@ def main() -> int:
                     flatness_extractor.reset()
 
                     centroid_extractor.reset()
-                    next_frame_start = block.start_sample
-                    if rms_plot is not None:
-                        #rms_plot.update([block.time_seconds], [float("nan")], block.time_seconds)
-                        rms_plot.update(
-                            [block.time_seconds], [float("nan")], block.time_seconds,
-                            [float("nan")],
-                        )
+                    #break every plot panel where audio was lost
+                    if feature_plot is not None:
+                        feature_plot.mark_gap(block.time_seconds)
                     print("Warning: input discontinuity; RMS analysis history reset.", file=sys.stderr)
 
                 # Extract RMS for every new complete frame, keeping any overlap.
@@ -215,21 +218,20 @@ def main() -> int:
                 onset_strength, onset_flags = onset_detector.process(block.samples, block.sample_rate)
                 flatness_values = flatness_extractor.process(block.samples, block.sample_rate)
                 onsets_in_window += int(onset_flags.sum())
-                # Send frame-end times and results to the plotting
-                # Spectral centroid uses the same frame/hop, so it returns one value
-                # per RMS value and both arrays stay aligned.
                 centroid_values = centroid_extractor.process(block.samples)
 
-                # Send frame-end times and results to the separate plotting process.
-                if rms_plot is not None:
-                    frame_times = [
-                        (next_frame_start + args.frame_length + i * args.hop_length) / block.sample_rate
-                        for i in range(len(rms_values))
-                    ]
-                    rms_plot.update(frame_times, rms_values, block.end_seconds, centroid_values)
-                    if not rms_plot.is_open:
+                #ADD NEW FEATURES TO PLOT HERE!!!
+                if feature_plot is not None:
+                    feature_plot.update(block.end_seconds, args.hop_length / block.sample_rate, {
+                        "RMS": rms_values,
+                        "Spectral centroid (Hz)": centroid_values,
+                        "Spectral flatness": flatness_values,
+                        "Onset strength": onset_strength,
+                        "Mel spectrogram": mel_values,
+                        "Chroma": chroma_values,
+                    })
+                    if not feature_plot.is_open:
                         break
-                next_frame_start += len(rms_values) * args.hop_length
 
                 # Limit terminal updates to about twice per second.
                 if rms_values.size and block.end_seconds >= next_report_seconds:
