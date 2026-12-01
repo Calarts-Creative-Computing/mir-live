@@ -16,6 +16,7 @@ import sys
 import sounddevice as sd
 from .audio_input import FileInput, MicrophoneInput
 from .feature.rms import RMSExtractor
+from .feature.spectral_centroid import SpectralCentroidExtractor
 from .feature.mel_spectrogram import MelExtractor
 from .feature.chroma_cqt import ChromaExtractor
 from .feature.Onset import OnsetDetector
@@ -125,7 +126,7 @@ def main() -> int:
             if args.plot:
                 from .rms_plot import RMSPlot
 
-                rms_plot = RMSPlot()
+                rms_plot = RMSPlot(show_centroid=True)
                 resources.callback(rms_plot.close)
 
             label = str(source.path) if isinstance(source, FileInput) else "microphone"
@@ -133,6 +134,8 @@ def main() -> int:
 
             # Create the extractor once so it retains overlap between input blocks.
             rms_extractor = RMSExtractor(args.frame_length, args.hop_length)
+            # The centroid needs the sample rate, which is known from the first block.
+            centroid_extractor = None
 
             #create mel_extractor/chroma_extractor only as placeholders since they needs sample rate, after first block
             mel_extractor = None
@@ -177,6 +180,11 @@ def main() -> int:
                         if playback_underflows == 1:
                             print("Warning: playback underflow; audio output may have a gap.", file=sys.stderr)
 
+                # Create the centroid extractor once the source's sample rate is known.
+                if centroid_extractor is None:
+                    centroid_extractor = SpectralCentroidExtractor(
+                        block.sample_rate, args.frame_length, args.hop_length)
+
                 # Count received samples and reset analysis history if audio was lost.
                 received += len(block.samples)
                 discontinuities += int(block.discontinuity)
@@ -186,9 +194,15 @@ def main() -> int:
                     chroma_extractor.reset()
                     onset_detector.reset()
                     flatness_extractor.reset()
+
+                    centroid_extractor.reset()
                     next_frame_start = block.start_sample
                     if rms_plot is not None:
-                        rms_plot.update([block.time_seconds], [float("nan")], block.time_seconds)
+                        #rms_plot.update([block.time_seconds], [float("nan")], block.time_seconds)
+                        rms_plot.update(
+                            [block.time_seconds], [float("nan")], block.time_seconds,
+                            [float("nan")],
+                        )
                     print("Warning: input discontinuity; RMS analysis history reset.", file=sys.stderr)
 
                 # Extract RMS for every new complete frame, keeping any overlap.
@@ -202,12 +216,17 @@ def main() -> int:
                 flatness_values = flatness_extractor.process(block.samples, block.sample_rate)
                 onsets_in_window += int(onset_flags.sum())
                 # Send frame-end times and results to the plotting
+                # Spectral centroid uses the same frame/hop, so it returns one value
+                # per RMS value and both arrays stay aligned.
+                centroid_values = centroid_extractor.process(block.samples)
+
+                # Send frame-end times and results to the separate plotting process.
                 if rms_plot is not None:
                     frame_times = [
                         (next_frame_start + args.frame_length + i * args.hop_length) / block.sample_rate
                         for i in range(len(rms_values))
                     ]
-                    rms_plot.update(frame_times, rms_values, block.end_seconds)
+                    rms_plot.update(frame_times, rms_values, block.end_seconds, centroid_values)
                     if not rms_plot.is_open:
                         break
                 next_frame_start += len(rms_values) * args.hop_length
@@ -227,11 +246,14 @@ def main() -> int:
                             flush=True,
                         )
                         onsets_in_window = 0
+
+                    terminal_print(f"Centroid={centroid_values[-1]:.1f} Hz", flush=True)
                     next_report_seconds = block.end_seconds + 0.5
                     if flatness_values.size:
                         terminal_print(f"Flatness={flatness_values[-1]:.5f}", flush=True)
 
-                # Stop at a block boundary when the requested duration is reached.
+                # Stop at a block boundar
+                # y when the requested duration is reached.
                 if args.duration is not None and block.end_seconds >= args.duration:
                     break
 
@@ -257,4 +279,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
