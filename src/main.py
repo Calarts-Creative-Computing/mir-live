@@ -24,6 +24,7 @@ from .feature.mel_spectrogram import MelExtractor
 from .feature.chroma_cqt import ChromaExtractor
 from .feature.Onset import OnsetDetector
 from .feature.spectral_flatness import SpectralFlatnessExtractor
+from .osc_send import OSC_Sender
 
 _printing_enabled = True
 
@@ -64,6 +65,8 @@ def main() -> int:
     parser.add_argument("--file", help="File name under sample_audio (otherwise use microphone)")
     parser.add_argument("--list-devices", action="store_true", help="List audio devices and exit")
     parser.add_argument("--device", type=device_id, help="Microphone device ID or name")
+    parser.add_argument("--address", default="127.0.0.1")
+    parser.add_argument("--port", default= 9001)
 
     # Optional file playback and live RMS display.
     parser.add_argument("--output-device", type=device_id, help="File playback output device ID or name (default: system output)")
@@ -99,6 +102,8 @@ def main() -> int:
     if args.no_playback and args.output_device is not None:
         parser.error("--output-device cannot be combined with --no-playback")
 
+    osc_send = OSC_Sender(args.address, args.port)
+    osc_send.send_message("/mom", 1)
     # Printed summary when streaming stops
     source = None
     received = 0
@@ -236,23 +241,31 @@ def main() -> int:
                 # Limit terminal updates to about twice per second.
                 if rms_values.size and block.end_seconds >= next_report_seconds:
                     terminal_print(f"RMS={rms_values[-1]:.5f}", flush=True)
+                    osc_send.send_message("/rms", float(rms_values[-1]))
                     terminal_print(f"Mel peak={mel_extractor.band_frequencies[mel_values[-1].argmax()]:.0f} Hz",
                                    flush=True)
+                    osc_send.send_message("/mel", float(mel_extractor.band_frequencies[mel_values[-1].argmax()]))
                     #chroma_values needs enough frames to have a valid frame since it uses larger frames sizes than the other extrators
                     if chroma_values.size:
                         terminal_print(f"Chroma peak={chroma_extractor.PITCH_CLASSES[chroma_values[-1].argmax()]}",
                                    flush=True)
+                        osc_send.send_message("/chroma", str(chroma_extractor.PITCH_CLASSES[chroma_values[-1].argmax()]))
                     if onset_strength.size:
                         terminal_print(
                             f"Onset strength={onset_strength[-1]:.5f} (onsets={onsets_in_window})",
                             flush=True,
                         )
+                        osc_send.send_message("/onset", float(onset_strength[-1] ))
                         onsets_in_window = 0
 
                     terminal_print(f"Centroid={centroid_values[-1]:.1f} Hz", flush=True)
-                    next_report_seconds = block.end_seconds + 0.5
+                    next_report_seconds = block.end_seconds
+                    osc_send.send_message("/centroid", float(centroid_values[-1]))
                     if flatness_values.size:
                         terminal_print(f"Flatness={flatness_values[-1]:.5f}", flush=True)
+                        osc_send.send_message("/flatness", float(flatness_values[-1]))
+
+                
 
                 # Stop at a block boundar
                 # y when the requested duration is reached.
