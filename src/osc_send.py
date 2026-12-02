@@ -10,10 +10,3 @@ class OSC_Sender():
             print("all tags need to start with a / ")
             return
         self.client.send_message(tag, msg)
-
-if __name__ == "__main__":
-    osc_send = OSC_Sender()
-    while True:
-        for i in range(10):
-            osc_send.send_message("/centroid", i)
-    

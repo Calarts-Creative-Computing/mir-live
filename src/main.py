@@ -1,15 +1,14 @@
 #Stream audio and extract features
 #Defaults to the system's input device.
-"""
-Current features implemented:
-RMS
-Mel Spectrogram
-Chroma CQT
-Spectral Centroid
-Onsets
-Spectral Flatness
-01Dec2026
-"""
+#Current features implemented:
+#RMS
+#Mel Spectrogram
+#Chroma CQT
+#Spectral Centroid
+#Onsets
+#Spectral Flatness
+#OSC send for all features
+#01Dec2026
 
 import argparse
 from contextlib import ExitStack
@@ -40,6 +39,36 @@ def terminal_print(*args, **kwargs) -> None:
     if _printing_enabled:
         print(*args, **kwargs)
 
+def print_features(rms_values, mel_values, chroma_values, onset_strength, onsets_in_window,
+                   centroid_values, flatness_values, mel_extractor, chroma_extractor) -> None:
+    #print newest value per feature
+    terminal_print(f"RMS={rms_values[-1]:.5f}", flush=True)
+    terminal_print(f"Mel peak={mel_extractor.band_frequencies[mel_values[-1].argmax()]:.0f} Hz", flush=True)
+    #chroma needs longer window so it has no frames for the first sec or so
+    if chroma_values.size:
+        terminal_print(f"Chroma peak={chroma_extractor.PITCH_CLASSES[chroma_values[-1].argmax()]}", flush=True)
+    if onset_strength.size:
+        terminal_print(f"Onset strength={onset_strength[-1]:.5f} (onsets={onsets_in_window})", flush=True)
+    terminal_print(f"Centroid={centroid_values[-1]:.1f} Hz", flush=True)
+    if flatness_values.size:
+        terminal_print(f"Flatness={flatness_values[-1]:.5f}", flush=True)
+
+def send_features(osc_send, rms_values, mel_values, chroma_values, onset_strength,
+                  centroid_values, flatness_values, mel_extractor) -> None:
+    #send evert feature over OSC
+    #called every block so size check for all
+    if rms_values.size:
+        osc_send.send_message("/rms", float(rms_values[-1]))
+    if mel_values.size:
+        osc_send.send_message("/mel", float(mel_extractor.band_frequencies[mel_values[-1].argmax()]))
+    if chroma_values.size:
+        osc_send.send_message("/chroma", float(chroma_values[-1].argmax()))
+    if onset_strength.size:
+        osc_send.send_message("/onset", float(onset_strength[-1]))
+    if centroid_values.size:
+        osc_send.send_message("/centroid", float(centroid_values[-1]))
+    if flatness_values.size:
+        osc_send.send_message("/flatness", float(flatness_values[-1]))
 
 def positive_int(value: str) -> int:
     number = int(value)
@@ -65,8 +94,9 @@ def main() -> int:
     parser.add_argument("--file", help="File name under sample_audio (otherwise use microphone)")
     parser.add_argument("--list-devices", action="store_true", help="List audio devices and exit")
     parser.add_argument("--device", type=device_id, help="Microphone device ID or name")
-    parser.add_argument("--address", default="127.0.0.1")
-    parser.add_argument("--port", default= 9001)
+    parser.add_argument("--address", default="127.0.0.1", help="OSC send address, default is localhost")
+    parser.add_argument("--port", type=positive_int, default=9001, help="OSC receiver port, default is 9001")
+    parser.add_argument("--osc", action=argparse.BooleanOptionalAction, default=True, help="OSC send mode, default is True")
 
     # Optional file playback and live RMS display.
     parser.add_argument("--output-device", type=device_id, help="File playback output device ID or name (default: system output)")
@@ -102,8 +132,9 @@ def main() -> int:
     if args.no_playback and args.output_device is not None:
         parser.error("--output-device cannot be combined with --no-playback")
 
-    osc_send = OSC_Sender(args.address, args.port)
-    osc_send.send_message("/mom", 1)
+    #create OSC sender, unless flag is False
+    osc_send = OSC_Sender(args.address, args.port) if args.osc else None
+
     # Printed summary when streaming stops
     source = None
     received = 0
@@ -145,16 +176,14 @@ def main() -> int:
             label = str(source.path) if isinstance(source, FileInput) else "microphone"
             terminal_print(f"Input: {label}. Press Ctrl+C to stop.", flush=True)
 
-            # Create the extractor once so it retains overlap between input blocks.
-            rms_extractor = RMSExtractor(args.frame_length, args.hop_length)
-            # The centroid needs the sample rate, which is known from the first block.
+            #create all extractors in same pattern so things are neater
+            rms_extractor = None
             centroid_extractor = None
-
-            #create mel_extractor/chroma_extractor only as placeholders since they needs sample rate, after first block
             mel_extractor = None
             chroma_extractor = None
             onset_detector = None
             flatness_extractor = None
+
             onsets_in_window = 0
             next_report_seconds = 0.0
             playback = None
@@ -164,20 +193,15 @@ def main() -> int:
             resources.callback(blocks.close)
 
             for block in blocks:
-                #create mel_extractor/chroma_extractor now since can get sample rate from the block
-                if mel_extractor is None:
+                #create all extractors in one place
+                if rms_extractor is None:
+                    rms_extractor = RMSExtractor(args.frame_length, args.hop_length)
+                    centroid_extractor = SpectralCentroidExtractor(block.sample_rate, args.frame_length, args.hop_length)
                     mel_extractor = MelExtractor(block.sample_rate, args.frame_length, args.hop_length)
                     chroma_extractor = ChromaExtractor(block.sample_rate, args.hop_length)
-                    onset_detector = OnsetDetector(
-                        args.frame_length,
-                        args.hop_length,
-                        block.sample_rate
-                    )
-                    flatness_extractor = SpectralFlatnessExtractor(
-                        frame_length=args.frame_length,
-                        hop_length=args.hop_length,
-                        sample_rate=block.sample_rate,
-                    )
+                    onset_detector = OnsetDetector(args.frame_length, args.hop_length, block.sample_rate)
+                    flatness_extractor = SpectralFlatnessExtractor(frame_length=args.frame_length, hop_length=args.hop_length,sample_rate=block.sample_rate)
+
                 # File playback only: write the same mono samples that RMS analyzes.
                 # Blocking output writes supply the clock, so FileInput does not sleep.
                 # Microphone input is never routed to the speakers.
@@ -191,11 +215,6 @@ def main() -> int:
                         playback_underflows += 1
                         if playback_underflows == 1:
                             print("Warning: playback underflow; audio output may have a gap.", file=sys.stderr)
-
-                # Create the centroid extractor once the source's sample rate is known.
-                if centroid_extractor is None:
-                    centroid_extractor = SpectralCentroidExtractor(
-                        block.sample_rate, args.frame_length, args.hop_length)
 
                 # Count received samples and reset analysis history if audio was lost.
                 received += len(block.samples)
@@ -238,37 +257,19 @@ def main() -> int:
                     if not feature_plot.is_open:
                         break
 
-                # Limit terminal updates to about twice per second.
+                #send OSC every block
+                if osc_send is not None:
+                    send_features(osc_send, rms_values, mel_values, chroma_values, onset_strength, centroid_values, flatness_values, mel_extractor)
+
+                #limit terminal updates to about twice per second as before
                 if rms_values.size and block.end_seconds >= next_report_seconds:
-                    terminal_print(f"RMS={rms_values[-1]:.5f}", flush=True)
-                    osc_send.send_message("/rms", float(rms_values[-1]))
-                    terminal_print(f"Mel peak={mel_extractor.band_frequencies[mel_values[-1].argmax()]:.0f} Hz",
-                                   flush=True)
-                    osc_send.send_message("/mel", float(mel_extractor.band_frequencies[mel_values[-1].argmax()]))
-                    #chroma_values needs enough frames to have a valid frame since it uses larger frames sizes than the other extrators
-                    if chroma_values.size:
-                        terminal_print(f"Chroma peak={chroma_extractor.PITCH_CLASSES[chroma_values[-1].argmax()]}",
-                                   flush=True)
-                        osc_send.send_message("/chroma", str(chroma_extractor.PITCH_CLASSES[chroma_values[-1].argmax()]))
+                    print_features(rms_values, mel_values, chroma_values, onset_strength, onsets_in_window, centroid_values, flatness_values, mel_extractor, chroma_extractor)
+                    #only restart the onset count once it's been printed
                     if onset_strength.size:
-                        terminal_print(
-                            f"Onset strength={onset_strength[-1]:.5f} (onsets={onsets_in_window})",
-                            flush=True,
-                        )
-                        osc_send.send_message("/onset", float(onset_strength[-1] ))
                         onsets_in_window = 0
+                    next_report_seconds = block.end_seconds + 0.5
 
-                    terminal_print(f"Centroid={centroid_values[-1]:.1f} Hz", flush=True)
-                    next_report_seconds = block.end_seconds
-                    osc_send.send_message("/centroid", float(centroid_values[-1]))
-                    if flatness_values.size:
-                        terminal_print(f"Flatness={flatness_values[-1]:.5f}", flush=True)
-                        osc_send.send_message("/flatness", float(flatness_values[-1]))
-
-                
-
-                # Stop at a block boundar
-                # y when the requested duration is reached.
+                #stop at a block boundary when the requested duration is reached
                 if args.duration is not None and block.end_seconds >= args.duration:
                     break
 
