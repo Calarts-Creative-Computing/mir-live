@@ -9,7 +9,4 @@ class OSC_Sender():
         if tag[0] != "/":
             print("all tags need to start with a / ")
             return
-        if type(msg) != str:
-            print("msg must be in string format")
-            return
         self.client.send_message(tag, msg)
