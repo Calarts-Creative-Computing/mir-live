@@ -7,6 +7,7 @@
 #Spectral Centroid
 #Onsets
 #Spectral Flatness
+#Novelty
 #OSC send for all features
 #01Dec2026
 
@@ -23,6 +24,7 @@ from .feature.mel_spectrogram import MelExtractor
 from .feature.chroma_cqt import ChromaExtractor
 from .feature.Onset import OnsetDetector
 from .feature.spectral_flatness import SpectralFlatnessExtractor
+from .feature.novelty import NoveltyExtractor
 from .osc_send import OSC_Sender
 
 _printing_enabled = True
@@ -40,7 +42,8 @@ def terminal_print(*args, **kwargs) -> None:
         print(*args, **kwargs)
 
 def print_features(rms_values, mel_values, chroma_values, onset_strength, onsets_in_window,
-                   centroid_values, flatness_values, mel_extractor, chroma_extractor) -> None:
+                   centroid_values, flatness_values, mel_extractor, chroma_extractor,
+                   novelty_values) -> None:
     #print newest value per feature
     terminal_print(f"RMS={rms_values[-1]:.5f}", flush=True)
     terminal_print(f"Mel peak={mel_extractor.band_frequencies[mel_values[-1].argmax()]:.0f} Hz", flush=True)
@@ -52,9 +55,11 @@ def print_features(rms_values, mel_values, chroma_values, onset_strength, onsets
     terminal_print(f"Centroid={centroid_values[-1]:.1f} Hz", flush=True)
     if flatness_values.size:
         terminal_print(f"Flatness={flatness_values[-1]:.5f}", flush=True)
+    if novelty_values.size:
+        terminal_print(f"Novelty={novelty_values[-1]:.2f}", flush=True)
 
 def send_features(osc_send, rms_values, mel_values, chroma_values, onset_strength,
-                  centroid_values, flatness_values, mel_extractor) -> None:
+                  centroid_values, flatness_values, mel_extractor, novelty_values) -> None:
     #send evert feature over OSC
     #called every block so size check for all
     if rms_values.size:
@@ -69,6 +74,8 @@ def send_features(osc_send, rms_values, mel_values, chroma_values, onset_strengt
         osc_send.send_message("/centroid", float(centroid_values[-1]))
     if flatness_values.size:
         osc_send.send_message("/flatness", float(flatness_values[-1]))
+    if novelty_values.size:
+        osc_send.send_message("/novelty", float(novelty_values[-1]))
 
 def positive_int(value: str) -> int:
     number = int(value)
@@ -183,6 +190,7 @@ def main() -> int:
             chroma_extractor = None
             onset_detector = None
             flatness_extractor = None
+            novelty_extractor = None
 
             onsets_in_window = 0
             next_report_seconds = 0.0
@@ -201,6 +209,7 @@ def main() -> int:
                     chroma_extractor = ChromaExtractor(block.sample_rate, args.hop_length)
                     onset_detector = OnsetDetector(args.frame_length, args.hop_length, block.sample_rate)
                     flatness_extractor = SpectralFlatnessExtractor(frame_length=args.frame_length, hop_length=args.hop_length,sample_rate=block.sample_rate)
+                    novelty_extractor = NoveltyExtractor(block.sample_rate, args.frame_length, args.hop_length)
 
                 # File playback only: write the same mono samples that RMS analyzes.
                 # Blocking output writes supply the clock, so FileInput does not sleep.
@@ -225,6 +234,7 @@ def main() -> int:
                     chroma_extractor.reset()
                     onset_detector.reset()
                     flatness_extractor.reset()
+                    novelty_extractor.reset()
 
                     centroid_extractor.reset()
                     #break every plot panel where audio was lost
@@ -243,6 +253,8 @@ def main() -> int:
                 flatness_values = flatness_extractor.process(block.samples, block.sample_rate)
                 onsets_in_window += int(onset_flags.sum())
                 centroid_values = centroid_extractor.process(block.samples)
+                #extract novelty: new spectral energy since the previous frame
+                novelty_values = novelty_extractor.process(block.samples)
 
                 #ADD NEW FEATURES TO PLOT HERE!!!
                 if feature_plot is not None:
@@ -251,6 +263,7 @@ def main() -> int:
                         "Spectral centroid (Hz)": centroid_values,
                         "Spectral flatness": flatness_values,
                         "Onset strength": onset_strength,
+                        "Novelty": novelty_values,
                         "Mel spectrogram": mel_values,
                         "Chroma": chroma_values,
                     })
@@ -259,11 +272,11 @@ def main() -> int:
 
                 #send OSC every block
                 if osc_send is not None:
-                    send_features(osc_send, rms_values, mel_values, chroma_values, onset_strength, centroid_values, flatness_values, mel_extractor)
+                    send_features(osc_send, rms_values, mel_values, chroma_values, onset_strength, centroid_values, flatness_values, mel_extractor, novelty_values)
 
                 #limit terminal updates to about twice per second as before
                 if rms_values.size and block.end_seconds >= next_report_seconds:
-                    print_features(rms_values, mel_values, chroma_values, onset_strength, onsets_in_window, centroid_values, flatness_values, mel_extractor, chroma_extractor)
+                    print_features(rms_values, mel_values, chroma_values, onset_strength, onsets_in_window, centroid_values, flatness_values, mel_extractor, chroma_extractor, novelty_values)
                     #only restart the onset count once it's been printed
                     if onset_strength.size:
                         onsets_in_window = 0
